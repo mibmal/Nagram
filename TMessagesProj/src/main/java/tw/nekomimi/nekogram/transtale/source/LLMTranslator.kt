@@ -259,17 +259,54 @@ object LLMTranslator : Translator {
         }
         if (token.isBlank()) error("No HF token in this build")
 
-        // Pinned to DeepInfra (no-retention inference) rather than letting the
-        // router pick a host. DeepSeek-V4-Flash: strong on Cantonese, does not
-        // refuse adult chat (Qwen3.5 does), ~$0.09/$0.18 per M tokens.
-        val model = "deepseek-ai/DeepSeek-V4-Flash:deepinfra"
         val baseUrl = "https://router.huggingface.co/v1"
         val targetLanguage = getLanguageName(to)
         // Same prompt as the primary path, so the glossary/tone survive.
         val systemPrompt = buildSystemPrompt(NaConfig.llmSystemPrompt.String(), from, to, targetLanguage, context)
         val userPrompt = buildUserPrompt(NaConfig.llmTranslationPrompt.String(), query, targetLanguage, NaConfig.llmSystemPrompt.String().isNotBlank())
-        return doOpenAIChatTranslate(baseUrl, token, model, systemPrompt, userPrompt, 0.2, reasoningOff = true)
+
+        // Providers drop and re-add models from day to day, so try a list:
+        // a model that errors, times out, refuses or answers empty is skipped
+        // for HF_SKIP_MS and the next one answers. All skipped -> try them
+        // all anyway rather than fail outright.
+        val now = System.currentTimeMillis()
+        val live = HF_MODELS.filter { (hfSkipUntil[it] ?: 0L) <= now }.ifEmpty { HF_MODELS }
+        var last: Exception? = null
+        for (model in live) {
+            try {
+                val out = doOpenAIChatTranslate(
+                    baseUrl, token, model, systemPrompt, userPrompt, 0.2,
+                    reasoningOff = true, timeoutMillis = HF_TIMEOUT_MS
+                )
+                if (HF_REFUSAL.containsMatchIn(out.take(200))) throw Exception("$model refused")
+                hfSkipUntil.remove(model)
+                return out
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e // the user left the chat: don't burn the list
+            } catch (e: Exception) {
+                hfSkipUntil[model] = System.currentTimeMillis() + HF_SKIP_MS
+                org.telegram.messenger.FileLog.w("[Trans] HF $model failed: ${e.message}")
+                last = e
+            }
+        }
+        throw last ?: Exception("No HF model answered")
     }
+
+    /**
+     * Fast tier, in order (bake-off on Hong Kong slang + explicit text,
+     * 2026-11-30): ~1-2 s for a chat message, none refused, all render
+     * 環保 as "without a condom". DeepInfra/Venice/Fireworks keep no prompts.
+     */
+    private val HF_MODELS = listOf(
+        "deepseek-ai/DeepSeek-V4-Flash:deepinfra",
+        "deepseek-ai/DeepSeek-V4-Flash:venice",
+        "deepseek-ai/DeepSeek-V4-Flash:fireworks-ai",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra",
+    )
+    private const val HF_TIMEOUT_MS = 20_000L
+    private const val HF_SKIP_MS = 10 * 60_000L
+    private val hfSkipUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val HF_REFUSAL = Regex("""^\s*(I (cannot|can't|am unable to|won't)|I'm sorry|Sorry, (but )?I|As an AI)""", RegexOption.IGNORE_CASE)
 
     private fun getModel(provider: Int): String {
         val config = when (provider) {
@@ -342,7 +379,7 @@ object LLMTranslator : Translator {
     // --- OpenAI Chat Completions ---
     private suspend fun doOpenAIChatTranslate(
         baseUrl: String, apiKey: String, model: String, systemPrompt: String, userPrompt: String, temperature: Double,
-        reasoningOff: Boolean = false
+        reasoningOff: Boolean = false, timeoutMillis: Long? = null
     ): String {
         val requestBody = buildOpenAIChatRequestBody(model, systemPrompt, userPrompt, temperature, reasoningOff)
 
@@ -350,7 +387,7 @@ object LLMTranslator : Translator {
             header("Authorization", "Bearer $apiKey")
             header("Content-Type", "application/json")
             setBody(requestBody.toString())
-            requestTimeout(requestTimeoutMillis())
+            requestTimeout(timeoutMillis ?: requestTimeoutMillis())
         }.execute()
 
         checkResponse(response)
