@@ -163,7 +163,7 @@ interface Translator {
                 // Auto house -> HF fallback: the personal build has a cheap
                 // HF token; when the configured provider is down/rejects the
                 // text, retry once through HF with the same prompt/glossary.
-                if (xyz.nextalone.nagram.NaConfig.INSTANCE.getLlmAutoFallback().Bool()) {
+                if (xyz.nextalone.nagram.NaConfig.llmAutoFallback.Bool()) {
                     org.telegram.messenger.FileLog.w("[Trans] provider ${translator.javaClass.simpleName} failed, trying HF fallback: ${e.message}")
                     LLMTranslator.fallbackToHF("auto", language, query, context)
                 } else {
