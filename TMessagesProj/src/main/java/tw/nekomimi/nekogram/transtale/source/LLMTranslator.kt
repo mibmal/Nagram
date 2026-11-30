@@ -259,13 +259,16 @@ object LLMTranslator : Translator {
         }
         if (token.isBlank()) error("No HF token in this build")
 
-        val model = "google/gemma-3-4b-it"
+        // Pinned to DeepInfra (no-retention inference) rather than letting the
+        // router pick a host. DeepSeek-V4-Flash: strong on Cantonese, does not
+        // refuse adult chat (Qwen3.5 does), ~$0.09/$0.18 per M tokens.
+        val model = "deepseek-ai/DeepSeek-V4-Flash:deepinfra"
         val baseUrl = "https://router.huggingface.co/v1"
         val targetLanguage = getLanguageName(to)
         // Same prompt as the primary path, so the glossary/tone survive.
         val systemPrompt = buildSystemPrompt(NaConfig.llmSystemPrompt.String(), from, to, targetLanguage, context)
         val userPrompt = buildUserPrompt(NaConfig.llmTranslationPrompt.String(), query, targetLanguage, NaConfig.llmSystemPrompt.String().isNotBlank())
-        return doOpenAIChatTranslate(baseUrl, token, model, systemPrompt, userPrompt, 0.2)
+        return doOpenAIChatTranslate(baseUrl, token, model, systemPrompt, userPrompt, 0.2, reasoningOff = true)
     }
 
     private fun getModel(provider: Int): String {
@@ -338,9 +341,10 @@ object LLMTranslator : Translator {
 
     // --- OpenAI Chat Completions ---
     private suspend fun doOpenAIChatTranslate(
-        baseUrl: String, apiKey: String, model: String, systemPrompt: String, userPrompt: String, temperature: Double
+        baseUrl: String, apiKey: String, model: String, systemPrompt: String, userPrompt: String, temperature: Double,
+        reasoningOff: Boolean = false
     ): String {
-        val requestBody = buildOpenAIChatRequestBody(model, systemPrompt, userPrompt, temperature)
+        val requestBody = buildOpenAIChatRequestBody(model, systemPrompt, userPrompt, temperature, reasoningOff)
 
         val response = NetworkRequestBuilder.post("$baseUrl/chat/completions") {
             header("Authorization", "Bearer $apiKey")
@@ -488,9 +492,13 @@ object LLMTranslator : Translator {
         model: String,
         systemPrompt: String,
         userPrompt: String,
-        temperature: Double
+        temperature: Double,
+        reasoningOff: Boolean = false
     ) = buildJsonObject {
         put("model", model)
+        // Hybrid-thinking models otherwise spend the budget on hidden reasoning
+        // and answer slowly or with empty content.
+        if (reasoningOff) put("reasoning_effort", "none")
         put("messages", buildJsonArray {
             add(buildJsonObject {
                 put("role", "system")
