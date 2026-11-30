@@ -272,7 +272,9 @@ object LLMTranslator : Translator {
         val now = System.currentTimeMillis()
         val live = HF_MODELS.filter { (hfSkipUntil[it] ?: 0L) <= now }.ifEmpty { HF_MODELS }
         var last: Exception? = null
-        for (model in live) {
+        // The built-in list first; if every one of them fails, ask the
+        // router's live catalogue for replacements (see discoverHFModels).
+        for (model in live.asSequence() + discoverHFModels(token, live)) {
             try {
                 val out = doOpenAIChatTranslate(
                     baseUrl, token, model, systemPrompt, userPrompt, 0.2,
@@ -291,6 +293,47 @@ object LLMTranslator : Translator {
         }
         throw last ?: Exception("No HF model answered")
     }
+
+    /**
+     * Replacement candidates when the whole built-in list fails: the router's
+     * live catalogue, filtered to model families that passed the nightly
+     * Cantonese + escort-slang test (yojimbo model-picker), on providers that
+     * keep no prompts, under $1/M output; cheapest first, at most 3. Lazy:
+     * only fetched when the loop reaches it. Cached 6 h.
+     */
+    private fun discoverHFModels(token: String, skip: List<String>): Sequence<String> = sequence {
+        val now = System.currentTimeMillis()
+        if (now - hfDiscoveredAt > 6 * 3600_000L) {
+            hfDiscovered = try {
+                val res = NetworkRequestBuilder.get("https://router.huggingface.co/v1/models") {
+                    header("Authorization", "Bearer $token")
+                    requestTimeout(10_000L)
+                }.execute()
+                val data = Json.parseToJsonElement(res.body).jsonObject["data"]?.jsonArray ?: emptyList()
+                data.flatMap { m ->
+                    val id = m.jsonObject["id"]?.jsonPrimitive?.content ?: return@flatMap emptyList()
+                    if (!HF_FAMILIES.containsMatchIn(id)) return@flatMap emptyList()
+                    (m.jsonObject["providers"]?.jsonArray ?: emptyList()).mapNotNull { p ->
+                        val o = p.jsonObject
+                        val prov = o["provider"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                        val out = o["pricing"]?.jsonObject?.get("output")?.jsonPrimitive?.content?.toDoubleOrNull()
+                        if (o["status"]?.jsonPrimitive?.content != "live" || prov !in HF_PROVIDERS || out == null || out > 1.0) null
+                        else "$id:$prov" to out
+                    }
+                }.sortedBy { it.second }.map { it.first }
+            } catch (e: Exception) {
+                org.telegram.messenger.FileLog.w("[Trans] HF catalogue unavailable: ${e.message}")
+                emptyList()
+            }
+            hfDiscoveredAt = now
+        }
+        yieldAll(hfDiscovered.filter { it !in skip && it !in HF_MODELS }.take(3))
+    }
+
+    @Volatile private var hfDiscovered: List<String> = emptyList()
+    @Volatile private var hfDiscoveredAt = 0L
+    private val HF_FAMILIES = Regex("""^(deepseek-ai/DeepSeek-V[34]|tencent/Hy4|XiaomiMiMo/MiMo-V2)""")
+    private val HF_PROVIDERS = setOf("deepinfra", "venice", "fireworks-ai", "together", "parasail", "nebius", "featherless-ai")
 
     /**
      * Fast tier, in order (bake-off on Hong Kong slang + explicit text,
