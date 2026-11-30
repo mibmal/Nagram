@@ -204,6 +204,9 @@ android {
         // Comma-separated domains whose hosts count as your own servers for the translation lock.
         buildConfigField "String", "PERSONAL_TRUSTED_DOMAINS", "\"" + personalProp("NAGRAM_TRUSTED_DOMAINS") + "\""
         buildConfigField "String", "APP_HASH", "\"" + appHash + "\""
+        // HF Inference token for the auto translation fallback (injected by
+        // build.sh from the sealed nagram-hf-token secret; empty = no fallback).
+        buildConfigField "String", "NAGRAM_HF_TOKEN", "\"" + (properties?.getProperty("NAGRAM_HF_TOKEN", "") ?: "") + "\""
 
         externalNativeBuild {
             cmake {

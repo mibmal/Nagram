@@ -284,6 +284,7 @@
     <string name="LLMTranslationPrompt">Translation Prompt</string>
     <string name="LLMUseContext">Use Recent Messages as Context</string>
     <string name="LLMUseContextNotice">Use up to five earlier messages to resolve ambiguity.</string>
+    <string name="LLMAutoFallbackNotice">If translation fails, retry once through the cheap Hugging Face fallback</string>
     <string name="LLMTemperature">Temperature</string>
     <string name="LLMApiKeyNotice">Enter your API key. You can separate multiple keys with commas for rotation.</string>
     <string name="LLMApiUrlNotice">Enter the API base URL (e.g., https://api.openai.com/v1)</string>

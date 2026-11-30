@@ -1286,6 +1286,13 @@ object NaConfig {
             ConfigItem.configTypeBool,
             false
         )
+    // If the configured provider fails, retry once through the cheap HF backend.
+    val llmAutoFallback =
+        addConfig(
+            "LLMAutoFallback",
+            ConfigItem.configTypeBool,
+            true
+        )
     val llmTemperature =
         addConfig(
             "LLMTemperature",

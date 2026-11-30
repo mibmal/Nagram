@@ -42,6 +42,8 @@ object LLMTranslator : Translator {
     const val PROVIDER_MOONSHOT = 9
     const val PROVIDER_SILICONFLOW = 10
     const val PROVIDER_CUSTOM = 11
+    // Hugging Face Inference Providers — only used by the auto-fallback.
+    const val PROVIDER_HUGGINGFACE = 12
 
     // API format constants
     const val API_FORMAT_OPENAI_CHAT = 0
@@ -241,6 +243,29 @@ object LLMTranslator : Translator {
         }
 
         throw lastException ?: Exception("Translation failed after $MAX_RETRY attempts")
+    }
+
+    /**
+     * Last-resort fallback for the personal build: if the configured provider
+     * fails, retry once through Hugging Face Inference Providers. Self-contained
+     * so it never disturbs the primary provider's retry/variance logic.
+     * The token is baked in at build time (empty in public builds).
+     */
+    suspend fun fallbackToHF(from: String, to: String, query: String, context: List<String>): String {
+        val token = try {
+            org.telegram.messenger.BuildConfig.NAGRAM_HF_TOKEN
+        } catch (_: Throwable) {
+            ""
+        }
+        if (token.isBlank()) error("No HF token in this build")
+
+        val model = "google/gemma-3-4b-it"
+        val baseUrl = "https://router.huggingface.co/v1"
+        val targetLanguage = getLanguageName(to)
+        // Same prompt as the primary path, so the glossary/tone survive.
+        val systemPrompt = buildSystemPrompt(NaConfig.llmSystemPrompt.String(), from, to, targetLanguage, context)
+        val userPrompt = buildUserPrompt(NaConfig.llmTranslationPrompt.String(), query, targetLanguage, NaConfig.llmSystemPrompt.String().isNotBlank())
+        return doOpenAIChatTranslate(baseUrl, token, model, systemPrompt, userPrompt, 0.2)
     }
 
     private fun getModel(provider: Int): String {

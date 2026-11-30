@@ -157,7 +157,19 @@ interface Translator {
 
             // FileLog.d("[Trans] use provider ${translator.javaClass.simpleName}, toLang: $toLang, query: $query")
 
-            val result = translator.doTranslate("auto", language, query, context).also {
+            val result = try {
+                translator.doTranslate("auto", language, query, context)
+            } catch (e: Exception) {
+                // Auto house -> HF fallback: the personal build has a cheap
+                // HF token; when the configured provider is down/rejects the
+                // text, retry once through HF with the same prompt/glossary.
+                if (xyz.nextalone.nagram.NaConfig.INSTANCE.getLlmAutoFallback().Bool()) {
+                    org.telegram.messenger.FileLog.w("[Trans] provider ${translator.javaClass.simpleName} failed, trying HF fallback: ${e.message}")
+                    LLMTranslator.fallbackToHF("auto", language, query, context)
+                } else {
+                    throw e
+                }
+            }.also {
                 if (context.isEmpty()) {
                     to.transDb.save(query, it)
                 }
